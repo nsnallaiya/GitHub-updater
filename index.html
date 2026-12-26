@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>GitZip Sync</title>
+  <meta name="description" content="Offline-first iPhone PWA to sync local ZIP archives and folders to GitHub repositories in a single atomic commit.">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="GitZip Sync">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="./icon-192.png" alt="GitZip Sync">
+      <div>
+        <div class="brand-title">GitZip Sync</div>
+        <div class="brand-sub" id="headerUser">Not signed in</div>
+      </div>
+    </div>
+    <div class="status-pill" id="netStatus">
+      <span class="status-dot"></span>
+      <span id="netStatusText">Online</span>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- TAB 1: SYNC -->
+    <section class="tab-panel active" id="tab-sync">
+      <!-- Quick Sign-In Prompt when logged out -->
+      <div class="card" id="authPromptCard">
+        <div class="card-header">
+          <h2 class="card-title">Connect GitHub Account</h2>
+        </div>
+        <p style="margin:0 0 12px;color:var(--text-muted);font-size:13px;">
+          Sign in once with a GitHub Fine-Grained Personal Access Token (no PIN required). Your token stays strictly on this phone.
+        </p>
+        <div class="field">
+          <label for="quickTokenInput">GitHub Personal Access Token</label>
+          <input type="password" id="quickTokenInput" placeholder="github_pat_... or ghp_..." autocomplete="off">
+        </div>
+        <button class="btn btn-primary" id="quickLoginBtn">Connect GitHub</button>
+        <div class="hint">
+          Token permissions needed: <strong>Contents: Read &amp; write</strong> (plus <strong>Workflows: Read &amp; write</strong> if syncing <code>.github/workflows/</code>).
+        </div>
+      </div>
+
+      <!-- Step 1: Select Repository & Branch -->
+      <div class="card hidden" id="repoCard">
+        <div class="card-header">
+          <h2 class="card-title"><span class="step-badge">1</span> Target Repository</h2>
+          <button class="btn btn-secondary btn-sm" id="refreshReposBtn">Refresh</button>
+        </div>
+
+        <div class="field">
+          <label for="repoSearch">Search Repository</label>
+          <input type="text" id="repoSearch" placeholder="Type to filter your repos...">
+        </div>
+
+        <div class="field">
+          <label for="repoSelect">Repository</label>
+          <select id="repoSelect">
+            <option value="">Select a repository...</option>
+          </select>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="branchSelect">Branch</label>
+            <select id="branchSelect">
+              <option value="main">main</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="targetFolderInput">Target Folder (optional)</label>
+            <input type="text" id="targetFolderInput" placeholder="Root (leave blank) or e.g. src">
+          </div>
+        </div>
+
+        <div class="hint" id="treeCacheHint">Select a repository to load its live file tree (automatically cached for offline diffing).</div>
+      </div>
+
+      <!-- Step 2: Select Local ZIP / Folder -->
+      <div class="card hidden" id="sourceCard">
+        <div class="card-header">
+          <h2 class="card-title"><span class="step-badge">2</span> Select Local Files</h2>
+        </div>
+
+        <div class="picker-grid">
+          <label class="drop-btn" for="zipFileInput">
+            <span class="icon-lg">&#128230;</span>
+            <span>Choose ZIP File from iPhone</span>
+            <small>Unzips locally on your phone (works 100% offline)</small>
+          </label>
+          <input type="file" id="zipFileInput" accept=".zip,application/zip,application/x-zip-compressed" class="hidden">
+
+          <div class="picker-subgrid">
+            <label class="btn btn-secondary" for="folderInput" style="margin:0;cursor:pointer;">
+              &#128193; Folder
+            </label>
+            <input type="file" id="folderInput" webkitdirectory directory multiple class="hidden">
+
+            <label class="btn btn-secondary" for="multiFileInput" style="margin:0;cursor:pointer;">
+              &#128196; Files
+            </label>
+            <input type="file" id="multiFileInput" multiple class="hidden">
+          </div>
+        </div>
+
+        <div id="sourceInfo" class="alert alert-info hidden"></div>
+
+        <div class="toggle-row hidden" id="stripRootRow">
+          <div>
+            <strong>Strip wrapper folder (<code id="wrapperFolderName"></code>)</strong>
+            <span id="stripRootSub">Places files directly inside the target repository folder</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="stripRootToggle" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>Delete files missing from ZIP</strong>
+            <span>Off by default — only adds &amp; updates files unless enabled</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="deleteMissingToggle">
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Step 3: Review Diff & Push -->
+      <div class="card hidden" id="diffCard">
+        <div class="card-header">
+          <h2 class="card-title"><span class="step-badge">3</span> Review &amp; Sync</h2>
+          <button class="btn btn-secondary btn-sm" id="rescanBtn">Re-compare</button>
+        </div>
+
+        <div class="summary-pills">
+          <div class="pill-stat" data-filter="added">
+            <span class="num c-add" id="countAdded">0</span>
+            <span class="lbl">Added</span>
+          </div>
+          <div class="pill-stat" data-filter="modified">
+            <span class="num c-mod" id="countModified">0</span>
+            <span class="lbl">Updated</span>
+          </div>
+          <div class="pill-stat" data-filter="deleted">
+            <span class="num c-del" id="countDeleted">0</span>
+            <span class="lbl">Delete</span>
+          </div>
+          <div class="pill-stat" data-filter="unchanged">
+            <span class="num c-same" id="countUnchanged">0</span>
+            <span class="lbl">Same</span>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:12px;color:var(--text-muted);" id="filterLabel">Showing: All Changes</span>
+          <button class="btn btn-secondary btn-sm" id="showAllChangesBtn" style="padding:4px 10px;font-size:12px;">All Changes</button>
+        </div>
+
+        <div id="workflowWarn" class="alert alert-warn hidden">
+          Contains <code>.github/workflows/</code> files. Make sure your GitHub token has <strong>Workflows: Read &amp; write</strong> permission.
+        </div>
+
+        <div id="emptyRepoNotice" class="alert alert-info hidden">
+          This repository is currently empty. GitZip Sync will initialize it and upload all files cleanly.
+        </div>
+
+        <div class="diff-list" id="diffList"></div>
+
+        <div class="field" style="margin-top:12px;">
+          <label for="commitMsgInput">Commit Message</label>
+          <input type="text" id="commitMsgInput" placeholder="Update files from ZIP">
+        </div>
+
+        <div class="progress-box hidden" id="progressBox">
+          <div id="progressText" style="font-size:13px;font-weight:600;">Preparing...</div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+        </div>
+
+        <div id="syncResultBox" class="alert hidden"></div>
+
+        <div class="action-stack">
+          <button class="btn btn-primary" id="pushBtn">Sync Changes to GitHub</button>
+          <button class="btn btn-secondary" id="queueOfflineBtn">Save to Offline Queue</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: OFFLINE QUEUE -->
+    <section class="tab-panel" id="tab-queue">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Offline Sync Queue</h2>
+          <button class="btn btn-primary btn-sm" id="pushAllQueueBtn">Push All</button>
+        </div>
+        <p style="margin:0 0 12px;font-size:13px;color:var(--text-muted);">
+          Stage ZIP updates when offline. When you reconnect, tap Push to commit everything atomically to GitHub.
+        </p>
+        <div id="queueList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: HISTORY -->
+    <section class="tab-panel" id="tab-history">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Sync History</h2>
+          <button class="btn btn-secondary btn-sm" id="clearHistoryBtn">Clear</button>
+        </div>
+        <div id="historyList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ACCOUNT / SETTINGS -->
+    <section class="tab-panel" id="tab-account">
+      <div class="card" id="accountSignedInCard">
+        <div class="card-header">
+          <h2 class="card-title">GitHub Connection</h2>
+        </div>
+        <div class="user-row" id="accountProfileRow">
+          <img class="avatar hidden" id="accountAvatar" alt="Avatar">
+          <div>
+            <div style="font-weight:700;font-size:16px;" id="accountName">Not connected</div>
+            <div style="font-size:13px;color:var(--text-muted);" id="accountLogin">Sign in with a GitHub token below</div>
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:8px;">
+          <button class="btn btn-danger" id="signOutBtn">Sign Out &amp; Remove Token</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Update Token</h2>
+        </div>
+        <div class="field">
+          <label for="settingsTokenInput">GitHub Personal Access Token</label>
+          <input type="password" id="settingsTokenInput" placeholder="github_pat_... or ghp_..." autocomplete="off">
+        </div>
+        <button class="btn btn-primary" id="saveTokenBtn">Verify &amp; Save Token</button>
+        <div class="hint" style="margin-top:10px;">
+          <strong>Recommended setup on GitHub:</strong><br>
+          GitHub &rarr; Settings &rarr; Developer settings &rarr; Personal access tokens &rarr; <strong>Fine-grained tokens</strong> &rarr; Generate new token &rarr; Select repositories &rarr; Repository permissions: <strong>Contents: Read and write</strong> (and <strong>Workflows: Read and write</strong> if using GitHub Actions).
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Manual Repository Add</h2>
+        </div>
+        <p style="margin:0 0 10px;font-size:13px;color:var(--text-muted);">
+          If a repository does not appear in the dropdown, enter it directly as <code>owner/repo</code>.
+        </p>
+        <div class="field">
+          <input type="text" id="manualRepoInput" placeholder="username/repository-name">
+        </div>
+        <button class="btn btn-secondary" id="addManualRepoBtn">Add &amp; Select Repository</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tab-bar">
+    <button class="tab-btn active" data-tab="sync">
+      <span class="tab-icon">&#9889;</span>
+      <span>Sync</span>
+    </button>
+    <button class="tab-btn" data-tab="queue">
+      <span class="tab-icon">&#128229;</span>
+      <span>Queue</span>
+      <span class="badge-count hidden" id="queueBadge">0</span>
+    </button>
+    <button class="tab-btn" data-tab="history">
+      <span class="tab-icon">&#128339;</span>
+      <span>History</span>
+    </button>
+    <button class="tab-btn" data-tab="account">
+      <span class="tab-icon">&#128100;</span>
+      <span>Account</span>
+    </button>
+  </nav>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="./zip.js"></script>
+  <script src="./storage.js"></script>
+  <script src="./github.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
